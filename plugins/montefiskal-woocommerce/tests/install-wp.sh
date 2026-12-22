@@ -38,22 +38,18 @@ if [ -n "${WC_ZIP:-}" ]; then
 else
   "${wp[@]}" plugin install woocommerce ${WC_VERSION:+--version="$WC_VERSION"}
 fi
-# WooCommerce 11.4 reads its attribute table before activation creates it. WordPress refuses to activate a plugin that
-# prints anything, so that one database error must not be displayed; the tests themselves run with errors on screen.
+# On its first runs WooCommerce 11.4 prints a database error and a notice. WordPress refuses to activate a plugin while
+# anything is printed, so errors are not displayed until both plugins are active; the tests run with errors on screen.
 "${wp[@]}" config set WP_DEBUG_DISPLAY false --raw
 "${wp[@]}" plugin activate woocommerce
-"${wp[@]}" config set WP_DEBUG_DISPLAY true --raw
 ln -sfn "$plugin" "$WP_ROOT/wp-content/plugins/montefiskal-woocommerce"
 "${wp[@]}" plugin activate montefiskal-woocommerce
+"${wp[@]}" config set WP_DEBUG_DISPLAY true --raw
 if [ "$HPOS" = "1" ]; then
   "${wp[@]}" wc hpos enable --ignore-plugin-compatibility
 else
   "${wp[@]}" option update woocommerce_custom_orders_table_enabled no
 fi
 echo "WordPress $("${wp[@]}" core version), WooCommerce $("${wp[@]}" plugin get woocommerce --field=version), HPOS=$HPOS"
-# --quiet hides activation warnings, so check the result and repeat the command aloud when it failed.
-if ! "${wp[@]}" plugin is-active montefiskal-woocommerce; then
-  loud=("${wp[@]/--quiet/--debug}")
-  "${loud[@]}" plugin list
-  "${loud[@]}" plugin activate montefiskal-woocommerce
-fi
+# --quiet hides activation warnings, so check the result.
+"${wp[@]}" plugin is-active montefiskal-woocommerce || { echo "montefiskal-woocommerce did not activate" >&2; exit 1; }
