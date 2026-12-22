@@ -1,6 +1,6 @@
 # PHP API reference
 
-> MonteFiskal 0.2.0, PHP 8.5 with bcmath, dom, libxml, mbstring and openssl (curl for `CurlTransport`, zip for the
+> MonteFiskal 0.2.1, PHP 8.5 with bcmath, dom, libxml, mbstring and openssl (curl for `CurlTransport`, zip for the
 > offline exchange, pdo for `PdoOutboxStore`). Composer name `montefiskal/core`, namespace `MonteFiskal`. The API mirrors the
 > [.NET API](dotnet.md) method for method; both pass the same test vectors.
 

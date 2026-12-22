@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+Fiscal behaviour changed: no
+Schema revision: fs-v1 2026-11
+Preview: not yet verified against efitest; see docs/STATUS.md.
+
+**Update recommended for every WooCommerce shop and every PHP application on MySQL or MariaDB.** No message sent to the
+Tax Administration changed, so installations keep their registered software code (BR-R7).
+
+### Fixed
+
+- WooCommerce: orders paid at the same moment could get the same invoice number, and the sequence could restart at 1.
+  Two processes deadlocked on the sequence row, and the plugin read the failed query as "last number 0" (BR-N5). The
+  row is now created before the transaction, and a failed reservation issues nothing instead of a used number.
+  To check a shop that ran an earlier version, look for a number that occurs twice (use your table prefix):
+  `SELECT sequence_key, ordinal, COUNT(*) FROM wp_montefiskal_invoices WHERE ordinal IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) > 1;`
+- PHP `PdoOutboxStore` on MySQL and MariaDB: the same deadlock made `issue()` throw. No number was used twice there.
+- The setup guide and the plugin's `composer.json` asked for `montefiskal/core` `^0.1`, which never installs 0.2.
+
+### Added
+
+- WooCommerce: an admin notice when an order was paid but its invoice could not be issued.
+- Tests: parallel processes allocate numbers from one sequence, on SQLite, PostgreSQL 18, MariaDB 11 and in WordPress.
+- CI also runs on PHP 8.6 and on the .NET 11 runtime. .NET 10 stays the target.
+
+### Changed
+
+- .NET packages 10.0.16, the security release of 2026-12-08. Update the .NET runtime of your servers too: it fixes a
+  TLS certificate check on Linux (CVE-2026-133284).
+- Tested with WordPress 7.2 and WooCommerce 11.4.
+
 ## [0.2.0] - 2026-11-25
 
 Fiscal behaviour changed: no
@@ -55,6 +86,7 @@ Preview: not yet verified against efitest; see docs/STATUS.md.
 - In-process fake EFI service and run-time test certificates for both languages; opt-in efitest scenarios.
 - Assistant kit: `AGENTS.md`, `CLAUDE.md`, Cursor and Copilot rules, `llms.txt`, briefing, intake questions, prompts.
 
-[Unreleased]: https://github.com/atakancelik/MonteFiskal/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/atakancelik/MonteFiskal/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/atakancelik/MonteFiskal/releases/tag/v0.2.1
 [0.2.0]: https://github.com/atakancelik/MonteFiskal/releases/tag/v0.2.0
 [0.1.0]: https://github.com/atakancelik/MonteFiskal/releases/tag/v0.1.0

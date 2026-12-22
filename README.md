@@ -21,7 +21,7 @@ builds the request, computes the IKOF, signs the XML, sends it, retries it until
 request and response. Issuing is local: an invoice gets its number and IKOF even when the service is down.
 
 > [!WARNING]
-> **Preview (0.2.0).** All unit, vector, fake-service and WordPress tests pass, but MonteFiskal has **not yet been run
+> **Preview (0.2.1).** All unit, vector, fake-service and WordPress tests pass, but MonteFiskal has **not yet been run
 > against the Tax Administration's test service (efitest)**. Try it on efitest with your own certificate before you use it
 > for real invoices, and please report what you see. See [project status](docs/STATUS.md).
 
@@ -33,8 +33,8 @@ certificate and your own codes from the SEP portal. Nothing is sent anywhere exc
 | Component | For | Install |
 |---|---|---|
 | [.NET library](src/dotnet/README.md) | .NET 10 applications, point of sale, ERP | Project reference to `src/dotnet/` from a clone of this repository |
-| [PHP core](docs/api/php.md) | PHP 8.5 applications | Composer, with this repository as a VCS source |
-| [WooCommerce plugin](plugins/montefiskal-woocommerce/readme.txt) | WordPress 7.1 shops with WooCommerce 11.3 | Release zip from [GitHub releases](https://github.com/atakancelik/MonteFiskal/releases) |
+| [PHP core](docs/api/php.md) | PHP 8.5 and 8.6 applications | Composer, with this repository as a VCS source |
+| [WooCommerce plugin](plugins/montefiskal-woocommerce/readme.txt) | Shops with WordPress 7.1 or 7.2 and WooCommerce 11.3 or 11.4 | Release zip from [GitHub releases](https://github.com/atakancelik/MonteFiskal/releases) |
 
 All three share the same test vectors, so .NET and PHP produce byte-identical requests for the same input.
 
