@@ -17,25 +17,50 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 
-/** The durable PDO store, on an SQLite file: ordinals, optimistic concurrency, queries, and a full client round trip. */
+/**
+ * The durable PDO store: ordinals, optimistic concurrency, queries, and a full client round trip.
+ * Runs on an SQLite file, or on the server named by MONTEFISKAL_TEST_PDO_DSN, _USER and _PASSWORD (a throw-away
+ * MySQL, MariaDB or PostgreSQL database: the tables with the test prefix are dropped before and after each test).
+ */
 #[RequiresPhpExtension('pdo_sqlite')]
 final class PdoOutboxStoreTest extends TestCase
 {
+    private const string PREFIX = 'montefiskal_test_';
+    private const int WORKERS = 4;
+    private const int PER_WORKER = 10;
+
     private string $file;
+    private string $dsn;
 
     protected function setUp(): void
     {
         $this->file = tempnam(sys_get_temp_dir(), 'mf-pdo-') ?: self::fail('no temp file');
+        $this->dsn = getenv('MONTEFISKAL_TEST_PDO_DSN') ?: 'sqlite:' . $this->file;
+        $this->dropTables();
     }
 
     protected function tearDown(): void
     {
+        $this->dropTables();
         @unlink($this->file);
+    }
+
+    private function dropTables(): void
+    {
+        $pdo = $this->connect();
+        foreach (['requests', 'sequences'] as $table) {
+            $pdo->exec('DROP TABLE IF EXISTS ' . self::PREFIX . $table);
+        }
+    }
+
+    private function connect(): PDO
+    {
+        return new PDO($this->dsn, getenv('MONTEFISKAL_TEST_PDO_USER') ?: null, getenv('MONTEFISKAL_TEST_PDO_PASSWORD') ?: null);
     }
 
     private function store(): PdoOutboxStore
     {
-        $store = new PdoOutboxStore(new PDO('sqlite:' . $this->file));
+        $store = new PdoOutboxStore($this->connect(), self::PREFIX);
         $store->createSchema();
         return $store;
     }
@@ -56,6 +81,46 @@ final class PdoOutboxStoreTest extends TestCase
         $second = $again->issueInvoice(ClientTest::cardDraft());
         self::assertSame(1, $first->ordinal);
         self::assertSame(2, $second->ordinal);
+    }
+
+    public function testParallelProcessesGetGapFreeOrdinals_BR_N5(): void
+    {
+        $store = $this->store();
+        $workers = [];
+        for ($i = 0; $i < self::WORKERS; $i++) {
+            $pipes = [];
+            $process = proc_open(
+                [PHP_BINARY, __DIR__ . '/Support/issue-worker.php', $this->dsn, self::PREFIX, (string) self::PER_WORKER],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes
+            );
+            self::assertIsResource($process);
+            $workers[] = [$process, $pipes];
+        }
+        $ordinals = [];
+        foreach ($workers as [$process, $pipes]) {
+            $output = (string) stream_get_contents($pipes[1]);
+            $errors = (string) stream_get_contents($pipes[2]);
+            self::assertSame(0, proc_close($process), $output . $errors);
+            $ordinals = [...$ordinals, ...array_map(intval(...), explode("\n", trim($output)))];
+        }
+        sort($ordinals);
+        $total = self::WORKERS * self::PER_WORKER;
+        self::assertSame(range(1, $total), $ordinals);
+        self::assertCount($total, $store->pending($total + 1));
+    }
+
+    public function testFailedBuildConsumesNoOrdinal_BR_N5(): void
+    {
+        $store = $this->store();
+        try {
+            $store->issue('sequence', static fn (int $ordinal): never => throw new \DomainException('draft refused'));
+            self::fail('the build error must reach the caller');
+        } catch (\DomainException) {
+            [$client] = $this->client();
+            self::assertSame(1, $client->issueInvoice(ClientTest::cardDraft())->ordinal);
+        }
+        self::assertCount(1, $store->pending(10));
     }
 
     public function testCreateSchemaIsIdempotent(): void

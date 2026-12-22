@@ -35,17 +35,31 @@ final class WpdbOutboxStore implements OutboxStore
     {
         global $wpdb;
         $t = Install::tables();
-        $wpdb->query('START TRANSACTION');
+        // The row is created before the transaction: INSERT IGNORE inside it would take a shared lock on an existing row,
+        // and two shopping carts paid at once would deadlock when both ask for the exclusive lock below.
+        self::mustRun($wpdb->prepare("INSERT IGNORE INTO {$t['sequences']} (sequence_key, last_ordinal) VALUES (%s, 0)", $sequenceKey));
+        self::mustRun('START TRANSACTION');
         try {
-            $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$t['sequences']} (sequence_key, last_ordinal) VALUES (%s, 0)", $sequenceKey));
-            $last = (int) $wpdb->get_var($wpdb->prepare("SELECT last_ordinal FROM {$t['sequences']} WHERE sequence_key = %s FOR UPDATE", $sequenceKey));
-            $next = $last + 1;
+            $last = $wpdb->get_var($wpdb->prepare("SELECT last_ordinal FROM {$t['sequences']} WHERE sequence_key = %s FOR UPDATE", $sequenceKey));
+            if ($last === null) {
+                // wpdb reports a failed query as null; counting on from 0 would issue used numbers again.
+                throw new \RuntimeException('MonteFiskal: the invoice number could not be reserved: ' . $wpdb->last_error);
+            }
+            $next = (int) $last + 1;
             /** @var StoredRequest $request */
             $request = $build($next);
             $request = $request->with(sequenceKey: $sequenceKey, ordinal: $next);
             $this->insert($request);
-            $wpdb->query($wpdb->prepare("UPDATE {$t['sequences']} SET last_ordinal = %d WHERE sequence_key = %s", $next, $sequenceKey));
-            $wpdb->query('COMMIT');
+            $moved = self::mustRun($wpdb->prepare(
+                "UPDATE {$t['sequences']} SET last_ordinal = %d WHERE sequence_key = %s AND last_ordinal = %d",
+                $next,
+                $sequenceKey,
+                (int) $last
+            ));
+            if ($moved !== 1) {
+                throw new \RuntimeException('MonteFiskal: the invoice number was taken by another process.');
+            }
+            self::mustRun('COMMIT');
             return $request;
         } catch (\Throwable $e) {
             $wpdb->query('ROLLBACK');
@@ -177,6 +191,17 @@ final class WpdbOutboxStore implements OutboxStore
             return null;
         }
         return trim($row['attempted_at'] . ' UTC: ' . ($row['error_code'] !== null ? 'code ' . $row['error_code'] . ' ' : '') . (string) $row['problem']);
+    }
+
+    /** Runs a statement and throws when it fails: wpdb itself only returns false. Returns the number of affected rows. */
+    private static function mustRun(string $sql): int
+    {
+        global $wpdb;
+        $result = $wpdb->query($sql);
+        if ($result === false) {
+            throw new \RuntimeException('MonteFiskal: the database refused a fiscal record: ' . $wpdb->last_error);
+        }
+        return (int) $result;
     }
 
     private function insert(StoredRequest $request): void

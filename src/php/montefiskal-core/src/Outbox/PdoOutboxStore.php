@@ -60,17 +60,23 @@ final class PdoOutboxStore implements OutboxStore
 
     public function issue(string $sequenceKey, callable $build): StoredRequest
     {
+        // The row is created before the transaction: on MySQL, INSERT IGNORE inside it would take a shared lock on an
+        // existing row, and two processes would deadlock when both ask for the exclusive lock below.
+        $this->pdo->prepare(match ($this->driver) {
+            'mysql' => "INSERT IGNORE INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0)",
+            'pgsql' => "INSERT INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0) ON CONFLICT (sequence_key) DO NOTHING",
+            default => "INSERT OR IGNORE INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0)",
+        })->execute([$sequenceKey]);
         $this->begin();
         try {
-            $this->pdo->prepare(match ($this->driver) {
-                'mysql' => "INSERT IGNORE INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0)",
-                'pgsql' => "INSERT INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0) ON CONFLICT (sequence_key) DO NOTHING",
-                default => "INSERT OR IGNORE INTO {$this->sequences} (sequence_key, last_ordinal) VALUES (?, 0)",
-            })->execute([$sequenceKey]);
             $lock = $this->driver === 'sqlite' ? '' : ' FOR UPDATE';
             $select = $this->pdo->prepare("SELECT last_ordinal FROM {$this->sequences} WHERE sequence_key = ?{$lock}");
             $select->execute([$sequenceKey]);
-            $next = (int) $select->fetchColumn() + 1;
+            $last = $select->fetchColumn();
+            if ($last === false) {
+                throw new \RuntimeException('The invoice number could not be reserved.');
+            }
+            $next = (int) $last + 1;
             /** @var StoredRequest $request */
             $request = $build($next);
             $request = $request->with(sequenceKey: $sequenceKey, ordinal: $next);

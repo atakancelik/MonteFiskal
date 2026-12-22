@@ -710,3 +710,6 @@ msgstr "Doğrulama için QR kodu"
 
 msgid "Set up with an AI assistant"
 msgstr "Yapay zekâ asistanıyla kur"
+
+msgid "Order %1$d: no invoice was issued (%2$s). Fix the cause, then issue it from the order actions."
+msgstr "%1$d numaralı sipariş: fatura kesilmedi (%2$s). Nedeni giderin, ardından faturayı sipariş işlemlerinden kesin."
