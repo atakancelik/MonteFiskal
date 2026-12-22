@@ -51,3 +51,9 @@ else
   "${wp[@]}" option update woocommerce_custom_orders_table_enabled no
 fi
 echo "WordPress $("${wp[@]}" core version), WooCommerce $("${wp[@]}" plugin get woocommerce --field=version), HPOS=$HPOS"
+# --quiet hides activation warnings, so check the result and repeat the command aloud when it failed.
+if ! "${wp[@]}" plugin is-active montefiskal-woocommerce; then
+  loud=("${wp[@]/--quiet/--debug}")
+  "${loud[@]}" plugin list
+  "${loud[@]}" plugin activate montefiskal-woocommerce
+fi
