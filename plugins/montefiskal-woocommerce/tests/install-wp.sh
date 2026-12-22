@@ -38,7 +38,11 @@ if [ -n "${WC_ZIP:-}" ]; then
 else
   "${wp[@]}" plugin install woocommerce ${WC_VERSION:+--version="$WC_VERSION"}
 fi
+# WooCommerce 11.4 reads its attribute table before activation creates it. WordPress refuses to activate a plugin that
+# prints anything, so that one database error must not be displayed; the tests themselves run with errors on screen.
+"${wp[@]}" config set WP_DEBUG_DISPLAY false --raw
 "${wp[@]}" plugin activate woocommerce
+"${wp[@]}" config set WP_DEBUG_DISPLAY true --raw
 ln -sfn "$plugin" "$WP_ROOT/wp-content/plugins/montefiskal-woocommerce"
 "${wp[@]}" plugin activate montefiskal-woocommerce
 if [ "$HPOS" = "1" ]; then
