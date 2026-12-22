@@ -56,7 +56,7 @@ MonteFiskal is published on GitHub only. Clone it (or add it as a git submodule)
 projects you need:
 
 ```sh
-git clone --branch v0.2.0 https://github.com/atakancelik/MonteFiskal.git third_party/MonteFiskal
+git clone --branch v0.2.1 https://github.com/atakancelik/MonteFiskal.git third_party/MonteFiskal
 dotnet add reference third_party/MonteFiskal/src/dotnet/MonteFiskal/MonteFiskal.csproj
 dotnet add reference third_party/MonteFiskal/src/dotnet/MonteFiskal.Extensions.DependencyInjection/MonteFiskal.Extensions.DependencyInjection.csproj
 dotnet add reference third_party/MonteFiskal/src/dotnet/MonteFiskal.Storage.EntityFrameworkCore/MonteFiskal.Storage.EntityFrameworkCore.csproj   # durable outbox and numbering
@@ -95,7 +95,7 @@ MonteFiskal is published on GitHub only. Add this repository as a Composer VCS s
 ```json
 {
   "repositories": [{ "type": "vcs", "url": "https://github.com/atakancelik/MonteFiskal" }],
-  "require": { "montefiskal/core": "^0.1" }
+  "require": { "montefiskal/core": "^0.2" }
 }
 ```
 

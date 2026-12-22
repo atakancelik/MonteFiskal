@@ -13,12 +13,13 @@ concurrency:
 
 jobs:
   integration:
-    name: WordPress latest, WooCommerce latest, HPOS ${{ matrix.hpos == '1' && 'on' || 'off' }}
+    name: WordPress latest, WooCommerce latest, PHP ${{ matrix.php }}, HPOS ${{ matrix.hpos == '1' && 'on' || 'off' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         hpos: ["1", "0"]
+        php: ["8.5", "8.6"]
     services:
       mysql:
         image: mariadb:11
@@ -33,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: "8.5"
+          php-version: ${{ matrix.php }}
           extensions: bcmath, curl, dom, libxml, mbstring, mysqli, openssl, zip, sodium
           ini-values: error_reporting=E_ALL & ~E_DEPRECATED
           coverage: none
