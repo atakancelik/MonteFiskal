@@ -38,12 +38,15 @@ if [ -n "${WC_ZIP:-}" ]; then
 else
   "${wp[@]}" plugin install woocommerce ${WC_VERSION:+--version="$WC_VERSION"}
 fi
-# On its first runs WooCommerce 11.4 prints a database error and a notice. WordPress refuses to activate a plugin while
-# anything is printed, so errors are not displayed until both plugins are active; the tests run with errors on screen.
+# WooCommerce 11.4 reads its attribute table before activation creates it. WordPress refuses to activate a plugin that
+# prints anything, so errors are not displayed until both plugins are active; the tests run with errors on screen.
 "${wp[@]}" config set WP_DEBUG_DISPLAY false --raw
 "${wp[@]}" plugin activate woocommerce
 ln -sfn "$plugin" "$WP_ROOT/wp-content/plugins/montefiskal-woocommerce"
+# The first admin request after WooCommerce 11.4 is installed ends without running the command (and with exit code 0),
+# so a second attempt may be needed. The check at the end fails when the plugin is still inactive.
 "${wp[@]}" plugin activate montefiskal-woocommerce
+"${wp[@]}" plugin is-active montefiskal-woocommerce || "${wp[@]}" plugin activate montefiskal-woocommerce
 "${wp[@]}" config set WP_DEBUG_DISPLAY true --raw
 if [ "$HPOS" = "1" ]; then
   "${wp[@]}" wc hpos enable --ignore-plugin-compatibility
