@@ -1023,3 +1023,6 @@ msgstr ""
 #: templates/montefiskal/fiscal-block.php:60
 msgid "QR code for verification"
 msgstr ""
+
+msgid "Order %1$d: no invoice was issued (%2$s). Fix the cause, then issue it from the order actions."
+msgstr ""

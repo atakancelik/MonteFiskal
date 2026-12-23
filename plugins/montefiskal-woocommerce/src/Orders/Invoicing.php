@@ -210,6 +210,17 @@ final class Invoicing
         $store->setContext($order->get_id(), $role);
         try {
             $issued = $issue();
+        } catch (FiscalValidationException $e) {
+            throw $e;
+        } catch (\RuntimeException $e) {
+            // WooCommerce only logs what a hook throws; an order without an invoice must be visible to the shop.
+            Notices::add('not_issued_' . $order->get_id(), sprintf(
+                /* translators: 1: order number, 2: error message */
+                __('Order %1$d: no invoice was issued (%2$s). Fix the cause, then issue it from the order actions.', 'montefiskal-woocommerce'),
+                $order->get_id(),
+                $e->getMessage()
+            ), 'error');
+            throw $e;
         } finally {
             $store->setContext(null, null);
         }

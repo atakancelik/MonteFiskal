@@ -22,6 +22,7 @@ use MonteFiskal\WooCommerce\Orders\OrderMapper;
 use MonteFiskal\WooCommerce\Privacy\Privacy;
 use MonteFiskal\WooCommerce\Queue\Queue;
 use MonteFiskal\WooCommerce\Settings;
+use MonteFiskal\WooCommerce\Storage\WpdbOutboxStore;
 
 /** Plugin integration tests on a real WordPress + WooCommerce site, run with HPOS on and off. */
 final class PluginTest extends PluginTestCase
@@ -190,6 +191,54 @@ final class PluginTest extends PluginTestCase
         $third = self::order('bacs', [[self::product('10.00'), 1]]);
         $third->payment_complete();
         $this->assertSame(2, self::docs($third)[0]->ordinal);
+    }
+
+    public function testParallelProcessesGetGapFreeOrdinals_BR_N5(): void
+    {
+        $workers = [];
+        for ($i = 0; $i < 4; $i++) {
+            $pipes = [];
+            $process = proc_open([PHP_BINARY, __DIR__ . '/issue-worker.php', '10'], [1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+            $this->assertIsResource($process);
+            $workers[] = [$process, $pipes];
+        }
+        $ordinals = [];
+        foreach ($workers as [$process, $pipes]) {
+            $output = (string) stream_get_contents($pipes[1]);
+            $this->assertSame(0, proc_close($process), $output);
+            preg_match_all('/^ordinal:(\d+)$/m', $output, $found);
+            $ordinals = [...$ordinals, ...array_map(intval(...), $found[1])];
+        }
+        sort($ordinals);
+        $this->assertSame(range(1, 40), $ordinals);
+    }
+
+    public function testFailedReservationIssuesNothing_BR_N5(): void
+    {
+        $break = static fn (string $sql): string => str_contains($sql, 'FOR UPDATE') ? 'SELECT broken FROM' : $sql;
+        global $wpdb;
+        $store = new WpdbOutboxStore();
+        add_filter('query', $break);
+        $silenced = $wpdb->suppress_errors();
+        try {
+            $store->issue('broken', fn (int $ordinal) => $this->fail("ordinal {$ordinal} was handed out"));
+            $this->fail('the database error must reach the caller');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('could not be reserved', $e->getMessage());
+        } finally {
+            remove_filter('query', $break);
+            $wpdb->suppress_errors($silenced);
+        }
+        $order = self::order('bacs', [[self::product('10.00'), 1]]);
+        add_filter('query', $break);
+        $wpdb->suppress_errors();
+        $order->payment_complete();
+        remove_filter('query', $break);
+        $wpdb->suppress_errors($silenced);
+        $this->assertSame([], self::docs($order));
+        $this->assertArrayHasKey('not_issued_' . $order->get_id(), self::notices());
+        Invoicing::issueForOrder(wc_get_order($order->get_id()));
+        $this->assertSame(1, self::docs($order)[0]->ordinal, 'the failed attempt consumed no ordinal');
     }
 
     public function testIssuingTwiceForTheSameOrderIsIdempotent(): void

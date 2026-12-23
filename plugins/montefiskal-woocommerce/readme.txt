@@ -2,9 +2,9 @@
 Contributors: montefiskal
 Tags: fiscalization, montenegro, efi, invoice, woocommerce
 Requires at least: 7.1
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.5
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -59,6 +59,12 @@ The invoice is issued locally with its IKOF and printed without JIKR; it is sent
 No. Fiscal records must be kept at least five years after the end of the year. A separate tool on the status page deletes them after a warning.
 
 == Changelog ==
+
+= 0.2.1 =
+* Fix: orders paid at the same moment could get the same invoice number, and the sequence could restart at 1 (BR-N5). Update recommended for every shop.
+* New: a notice in the admin area when an order was paid but its invoice could not be issued.
+* Tested with WordPress 7.2, WooCommerce 11.4 and PHP 8.6.
+* Fiscal behaviour changed: no.
 
 = 0.2.0 =
 * New: `wp montefiskal export-pairs` writes the signed request and the response of each fiscalized invoice (BR-X7).
