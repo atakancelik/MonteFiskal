@@ -195,22 +195,106 @@ final class PluginTest extends PluginTestCase
 
     public function testParallelProcessesGetGapFreeOrdinals_BR_N5(): void
     {
+        $output = self::runWorkers('10');
+        $this->assertSame(range(1, 40), self::numbers('ordinal', $output));
+    }
+
+    public function testParallelProcessesIssueOneInvoicePerOrder_BR_N5(): void
+    {
+        $output = self::runWorkers('10', '900001');
+        $this->assertSame(range(1, 10), self::numbers('ordinal', $output), 'ten orders, ten invoices, no gap');
+        $this->assertCount(30, self::numbers('existing', $output), 'the other processes got the existing invoice');
+    }
+
+    /** Runs four parallel copies of issue-worker.php and returns their output. */
+    private static function runWorkers(string ...$arguments): string
+    {
         $workers = [];
         for ($i = 0; $i < 4; $i++) {
             $pipes = [];
-            $process = proc_open([PHP_BINARY, __DIR__ . '/issue-worker.php', '10'], [1 => ['pipe', 'w'], 2 => STDERR], $pipes);
-            $this->assertIsResource($process);
+            $process = proc_open([PHP_BINARY, __DIR__ . '/issue-worker.php', ...$arguments], [1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+            self::assertIsResource($process);
             $workers[] = [$process, $pipes];
         }
-        $ordinals = [];
+        $all = '';
         foreach ($workers as [$process, $pipes]) {
             $output = (string) stream_get_contents($pipes[1]);
-            $this->assertSame(0, proc_close($process), $output);
-            preg_match_all('/^ordinal:(\d+)$/m', $output, $found);
-            $ordinals = [...$ordinals, ...array_map(intval(...), $found[1])];
+            self::assertSame(0, proc_close($process), $output);
+            $all .= $output;
         }
-        sort($ordinals);
-        $this->assertSame(range(1, 40), $ordinals);
+        return $all;
+    }
+
+    /** @return list<int> */
+    private static function numbers(string $label, string $output): array
+    {
+        preg_match_all('/^' . $label . ':(\d+)$/m', $output, $found);
+        $numbers = array_map(intval(...), $found[1]);
+        sort($numbers);
+        return $numbers;
+    }
+
+    public function testSecondPaymentEventDuringIssuingGetsTheSameInvoice_BR_N5(): void
+    {
+        $order = self::order('bacs', [[self::product('10.00'), 1]]);
+        $second = null;
+        // The second event arrives after the first one looked for an invoice and before it reserved a number.
+        $event = static function (string $sql) use (&$event, &$second, $order): string {
+            if (str_starts_with($sql, 'START TRANSACTION')) {
+                remove_filter('query', $event);
+                ClientFactory::reset(); // Another process has its own client and store.
+                $second = Invoicing::issueForOrder(wc_get_order($order->get_id()));
+            }
+            return $sql;
+        };
+        add_filter('query', $event);
+        $first = Invoicing::issueForOrder(wc_get_order($order->get_id()));
+        $this->assertNotNull($second);
+        $this->assertSame($second, $first);
+        $this->assertCount(1, self::docs($order));
+        $this->assertSame([], self::notices(), 'nothing went wrong, so nothing is reported');
+        $other = self::order('bacs', [[self::product('10.00'), 1]]);
+        $other->payment_complete();
+        $this->assertSame(2, self::docs($other)[0]->ordinal, 'the second event consumed no ordinal');
+    }
+
+    public function testInterruptedDeliveryIssuesTheMissingCorrectiveLater_BR_K9(): void
+    {
+        global $wpdb;
+        Settings::update(['mode' => Settings::MODE_ADVANCE]);
+        $order = self::order('bacs', [[self::product('40.00'), 1]]);
+        Invoicing::issueForOrder($order);
+        $reservations = 0;
+        $break = static function (string $sql) use (&$reservations): string {
+            return str_contains($sql, 'FOR UPDATE') && ++$reservations === 2 ? 'SELECT broken FROM' : $sql;
+        };
+        add_filter('query', $break);
+        $silenced = $wpdb->suppress_errors();
+        try {
+            Invoicing::deliver(wc_get_order($order->get_id()));
+            $this->fail('the database error must reach the caller');
+        } catch (\RuntimeException) {
+            $this->assertCount(2, self::docs($order), 'the advance and the invoice, no corrective yet');
+        } finally {
+            remove_filter('query', $break);
+            $wpdb->suppress_errors($silenced);
+        }
+        Invoicing::deliver(wc_get_order($order->get_id()));
+        Invoicing::deliver(wc_get_order($order->get_id()));
+        $docs = self::docs($order);
+        $this->assertCount(3, $docs);
+        $this->assertSame(InvoiceKind::Corrective, $docs[2]->kind);
+        $this->assertSame($docs[0]->iic, $docs[2]->dependsOnIic);
+    }
+
+    public function testChangingTheModeDoesNotInvoiceAnAdvanceAgain_BR_K9(): void
+    {
+        Settings::update(['mode' => Settings::MODE_ADVANCE]);
+        $order = self::order('bacs', [[self::product('40.00'), 1]]);
+        $advance = Invoicing::issueForOrder($order);
+        Settings::update(['mode' => Settings::MODE_SINGLE]);
+        $this->assertSame($advance, Invoicing::issueForOrder(wc_get_order($order->get_id())));
+        $this->assertCount(1, self::docs($order));
     }
 
     public function testFailedReservationIssuesNothing_BR_N5(): void
@@ -264,6 +348,54 @@ final class PluginTest extends PluginTestCase
         $after = ClientFactory::store()->get($doc->id);
         $this->assertSame(InvoiceState::Fiscalized, $after->state);
         $this->assertStringContainsString('SubseqDelivType', (string) $after->lastSignedRequest);
+    }
+
+    public function testFailedSendSchedulesItsNextAttemptWhileItRuns_BR_O7(): void
+    {
+        $order = self::order('bacs', [[self::product('10.00'), 1]]);
+        $order->payment_complete();
+        $id = self::docs($order)[0]->id;
+        $waiting = static fn (): array => as_get_scheduled_actions(['hook' => Queue::SEND, 'args' => ['id' => $id], 'status' => \ActionScheduler_Store::STATUS_PENDING], 'ids');
+        $actions = $waiting();
+        $this->assertCount(1, $actions);
+        self::$fake->failNextWithHttp(503);
+        // The real runner: the action has the status "running" while the next attempt is scheduled.
+        \ActionScheduler::runner()->process_action((int) reset($actions));
+        $this->assertSame(InvoiceState::Pending, self::docs($order)[0]->state);
+        $next = $waiting();
+        $this->assertCount(1, $next);
+        $this->assertNotSame($actions, $next);
+    }
+
+    public function testResendPassUpdatesTheOrder_BR_O7(): void
+    {
+        $order = self::order('bacs', [[self::product('10.00'), 1]]);
+        $order->payment_complete();
+        $this->assertSame(1, Queue::runResend()->fiscalized);
+        $this->assertSame(InvoiceState::Fiscalized->value, wc_get_order($order->get_id())->get_meta(Invoicing::META_STATE));
+    }
+
+    public function testNothingIsSentWhileAnotherProcessSends_BR_D5(): void
+    {
+        $order = self::order('stripe', [[self::product('10.00'), 1]]);
+        $order->payment_complete();
+        $id = self::docs($order)[0]->id;
+        $other = new \wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+        $taken = static function (string $sql) use (&$taken, $other): string {
+            if (!str_contains($sql, 'GET_LOCK')) {
+                return $sql;
+            }
+            remove_filter('query', $taken);
+            self::assertSame('1', $other->get_var($sql), 'the other process holds the lock');
+            return (string) preg_replace('/, \d+\)$/', ', 0)', $sql); // Do not wait in the test.
+        };
+        add_filter('query', $taken);
+        Queue::runSend($id);
+        $this->assertSame([], self::$fake->exchanges());
+        $this->assertTrue(as_has_scheduled_action(Queue::SEND, ['id' => $id], Queue::GROUP), 'it is tried again');
+        $other->close();
+        Queue::runSend($id);
+        $this->assertSame(InvoiceState::Fiscalized, ClientFactory::store()->get($id)->state);
     }
 
     public function testPairExportWritesTheAttemptThatReceivedTheJikr_BR_X7(): void

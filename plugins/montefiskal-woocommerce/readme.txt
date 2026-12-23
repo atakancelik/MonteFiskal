@@ -4,7 +4,7 @@ Tags: fiscalization, montenegro, efi, invoice, woocommerce
 Requires at least: 7.1
 Tested up to: 7.2
 Requires PHP: 8.5
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -59,6 +59,13 @@ The invoice is issued locally with its IKOF and printed without JIKR; it is sent
 No. Fiscal records must be kept at least five years after the end of the year. A separate tool on the status page deletes them after a warning.
 
 == Changelog ==
+
+= 0.2.2 =
+* Fix: two simultaneous payment events of the same order could each issue an invoice (BR-N5). Update recommended for every shop.
+* Fix: a failed send now schedules its next attempt, and an invoice sent by the resend pass updates its order.
+* Fix: only one process sends at a time, so nothing is transmitted twice.
+* Fix: an interrupted delivery in the advance flow can be completed; changing the mode no longer invoices an advance again.
+* Fiscal behaviour changed: no.
 
 = 0.2.1 =
 * Fix: orders paid at the same moment could get the same invoice number, and the sequence could restart at 1 (BR-N5). Update recommended for every shop.

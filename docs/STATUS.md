@@ -1,6 +1,6 @@
 # Project status
 
-> State on 2026-12-22, version 0.2.1. What is done, what was skipped and why, what only the test service can settle,
+> State on 2026-12-23, version 0.2.2. What is done, what was skipped and why, what only the test service can settle,
 > and what the first efitest session must try. Updated with every release.
 
 ## Done
@@ -10,7 +10,7 @@
 | .NET library (7 projects) | Complete for the scope of `docs/analysis/` | 136 unit, vector and fake-service tests pass on the .NET 10 and .NET 11 runtimes; distributed as source from GitHub (no NuGet or Packagist) |
 | PHP core | Same API and behaviour as .NET, plus `PdoOutboxStore` | 140 tests pass on PHP 8.5 and 8.6; PSR-12 clean; PHPStan level 6 clean |
 | Parity | Both languages run the same 110 vectors with identical results | `tools/vectors/parity.py`; cross-signature: identical canonical bytes and signatures for 24 items |
-| WooCommerce plugin | Complete: single and advance flow, refunds, deposits, queue, reports, privacy, WP-CLI, block checkout, HPOS | 24 integration tests pass in CI (`ci-plugin`), with HPOS on and off, on PHP 8.5 and 8.6; release zip installs and activates |
+| WooCommerce plugin | Complete: single and advance flow, refunds, deposits, queue, reports, privacy, WP-CLI, block checkout, HPOS | 31 integration tests pass in CI (`ci-plugin`), with HPOS on and off, on PHP 8.5 and 8.6; release zip installs and activates |
 | Translations | English source, Turkish complete | `tools/i18n/po.py check` |
 | CI | 11 workflows, actions pinned by commit SHA, read-only token by default | see `.github/workflows/` |
 | Assistant kit | All files of `ai-assistant-kit.md` §3; briefing and error table generated; every code block compiled, fake-service blocks executed | `tools/ai-kit/` (generate, lint, run_blocks, 15 self-tests) |
@@ -84,8 +84,11 @@ Q-26/BR-R7 per-installation software codes and a "Fiscal behaviour changed" line
 - Target framework is .NET 10 (LTS). .NET 11 (STS, November 2026) ends its support together with .NET 10 in November
   2028, so it is not a second target; CI runs the .NET 10 build on the .NET 11 runtime instead.
 - `PdoOutboxStore` is tested in CI on SQLite, PostgreSQL 18 and MariaDB 11, with parallel processes on one sequence.
-- Known limit: the plugin checks "one invoice per order" before it takes the number lock, so two simultaneous
-  payment events of the **same** order are not excluded by the database.
+- The plugin issues each document of an order once, under the lock that reserves the number, and its queue jobs send
+  one at a time per site.
+- Known limit of the libraries: `send` and `resendPending` of two processes that share one outbox can transmit the same
+  request twice, and two first cash invoices of a day can each register an INITIAL deposit. An application with several
+  workers should send from one of them.
 - A new Fiscalization Law with B2B and B2G e-invoicing is in consultation (Q-30). There is no draft text yet, so
   nothing is implemented for it.
 - The plugin's Montenegrin translation is not written yet; the source is English and a complete Turkish translation

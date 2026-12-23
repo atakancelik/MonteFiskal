@@ -9,6 +9,7 @@ use MonteFiskal\Outbox\StoredRequest;
 use MonteFiskal\WooCommerce\ClientFactory;
 use MonteFiskal\WooCommerce\Orders\Invoicing;
 use MonteFiskal\WooCommerce\Queue\Queue;
+use MonteFiskal\WooCommerce\Storage\AlreadyIssued;
 use WC_Order;
 
 defined('ABSPATH') || exit;
@@ -130,6 +131,8 @@ final class OrderPanel
         $store->setContext($order->get_id(), 'corrective:' . time());
         try {
             $issued = ClientFactory::client()->issueCorrective(new \MonteFiskal\CorrectionRequest($original->id));
+        } catch (AlreadyIssued) {
+            return; // A double click.
         } finally {
             $store->setContext(null, null);
         }

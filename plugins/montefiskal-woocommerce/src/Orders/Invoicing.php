@@ -18,6 +18,7 @@ use MonteFiskal\WooCommerce\Admin\Notices;
 use MonteFiskal\WooCommerce\ClientFactory;
 use MonteFiskal\WooCommerce\Queue\Queue;
 use MonteFiskal\WooCommerce\Settings;
+use MonteFiskal\WooCommerce\Storage\AlreadyIssued;
 use WC_Order;
 
 defined('ABSPATH') || exit;
@@ -78,7 +79,8 @@ final class Invoicing
         }
         $advance = Settings::get('mode') === Settings::MODE_ADVANCE;
         $role = $advance ? self::ROLE_ADVANCE : self::ROLE_INVOICE;
-        $existing = self::document($order, $role) ?? self::document($order, self::ROLE_INVOICE);
+        // Both roles, whatever the mode is now: an order that was paid in the other mode has its first document already.
+        $existing = self::document($order, self::ROLE_INVOICE) ?? self::document($order, self::ROLE_ADVANCE);
         if ($existing !== null) {
             return $existing->id;
         }
@@ -101,7 +103,7 @@ final class Invoicing
             self::reportValidation($order, $e);
             return null;
         }
-        return $issued->id;
+        return $issued;
     }
 
     /** Advance flow, step 2 and 3 of BR-K9: the invoice paid by the advance, then the corrective of the advance. */
@@ -116,22 +118,33 @@ final class Invoicing
     public static function deliver(WC_Order $order): ?string
     {
         $advance = self::document($order, self::ROLE_ADVANCE);
-        if ($advance === null || self::document($order, self::ROLE_INVOICE) !== null || $advance->iic === null) {
+        if ($advance === null || $advance->iic === null) {
             return null;
+        }
+        $invoice = self::document($order, self::ROLE_INVOICE);
+        if ($invoice !== null) {
+            // An earlier run may have stopped between the two documents; then only the corrective is still owed (BR-K9).
+            $settlesAdvance = str_contains($invoice->body, 'AdvIIC="' . $advance->iic . '"');
+            if (!$settlesAdvance || self::document($order, self::ROLE_ADVANCE_CORRECTIVE) !== null) {
+                return null;
+            }
         }
         $refunded = Dec::of(OrderMapper::dec($order->get_total_refunded()));
         $value = Dec::sub(OrderMapper::dec($order->get_total()), $refunded);
         try {
-            // BR-K9 (2): a normal invoice whose PayMethod is ADVANCE with the amount and AdvIIC = IKOF of the advance invoice.
-            $draft = OrderMapper::draft($order, InvoiceKind::Invoice, [new Payment(PaymentMethod::Advance, $value, advanceIic: $advance->iic)]);
-            $issued = self::issue($order, self::ROLE_INVOICE, static fn () => ClientFactory::client()->issueInvoice($draft));
+            $issued = $invoice?->id;
+            if ($issued === null) {
+                // BR-K9 (2): a normal invoice whose PayMethod is ADVANCE with the amount and AdvIIC = IKOF of the advance invoice.
+                $draft = OrderMapper::draft($order, InvoiceKind::Invoice, [new Payment(PaymentMethod::Advance, $value, advanceIic: $advance->iic)]);
+                $issued = self::issue($order, self::ROLE_INVOICE, static fn () => ClientFactory::client()->issueInvoice($draft));
+            }
             // BR-K9 (3): a corrective invoice that reduces the advance invoice by the delivered value.
             self::issue($order, self::ROLE_ADVANCE_CORRECTIVE, static fn () => ClientFactory::client()->issueCorrective(new CorrectionRequest($advance->id)));
         } catch (FiscalValidationException $e) {
             self::reportValidation($order, $e);
             return null;
         }
-        return $issued->id;
+        return $issued;
     }
 
     /**
@@ -183,7 +196,7 @@ final class Invoicing
             self::reportValidation($order, $e);
             return null;
         }
-        return $issued->id;
+        return $issued;
     }
 
     /** ERROR_CORRECTIVE: all items again with the correct values (BR-C4), taken from the order as it is now. */
@@ -200,11 +213,15 @@ final class Invoicing
             self::reportValidation($order, $e);
             return null;
         }
-        return $issued->id;
+        return $issued;
     }
 
-    /** @param callable(): IssuedInvoice $issue */
-    private static function issue(WC_Order $order, string $role, callable $issue): IssuedInvoice
+    /**
+     * Issues one document of an order and queues it. Returns the request ID, also when another process was faster.
+     *
+     * @param callable(): IssuedInvoice $issue
+     */
+    private static function issue(WC_Order $order, string $role, callable $issue): string
     {
         $store = ClientFactory::store();
         $store->setContext($order->get_id(), $role);
@@ -212,6 +229,8 @@ final class Invoicing
             $issued = $issue();
         } catch (FiscalValidationException $e) {
             throw $e;
+        } catch (AlreadyIssued $e) {
+            return $e->existing->id; // The process that issued it wrote the order note and queued it.
         } catch (\RuntimeException $e) {
             // WooCommerce only logs what a hook throws; an order without an invoice must be visible to the shop.
             Notices::add('not_issued_' . $order->get_id(), sprintf(
@@ -240,7 +259,7 @@ final class Invoicing
         }
         $order->save();
         Queue::send($issued->id);
-        return $issued;
+        return $issued->id;
     }
 
     public static function roleLabel(string $role): string
