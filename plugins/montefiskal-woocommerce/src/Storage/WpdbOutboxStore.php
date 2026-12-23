@@ -17,7 +17,8 @@ defined('ABSPATH') || exit;
 
 /**
  * Durable outbox in the site's own tables. Ordinals are allocated under SELECT ... FOR UPDATE inside a transaction,
- * so that two requests never get the same number and a rejected draft consumes none (BR-N5).
+ * so that two requests never get the same number and a rejected draft consumes none (BR-N5). Under the same lock, a
+ * document that the order already has is not issued a second time.
  */
 final class WpdbOutboxStore implements OutboxStore
 {
@@ -31,6 +32,7 @@ final class WpdbOutboxStore implements OutboxStore
         $this->contextRole = $role;
     }
 
+    /** @throws AlreadyIssued when the order of the context already has a document with that role */
     public function issue(string $sequenceKey, callable $build): StoredRequest
     {
         global $wpdb;
@@ -44,6 +46,17 @@ final class WpdbOutboxStore implements OutboxStore
             if ($last === null) {
                 // wpdb reports a failed query as null; counting on from 0 would issue used numbers again.
                 throw new \RuntimeException('MonteFiskal: the invoice number could not be reserved: ' . $wpdb->last_error);
+            }
+            // Two payment events of one order can both find no invoice before they get here. The lock lets them pass one
+            // by one, and the first read after it sees what the other one committed.
+            if ($this->contextOrder !== null && $this->contextRole !== null) {
+                $existing = $this->forOrder($this->contextOrder, $this->contextRole);
+                if ($wpdb->last_error !== '') {
+                    throw new \RuntimeException('MonteFiskal: the documents of the order could not be read: ' . $wpdb->last_error);
+                }
+                if ($existing !== []) {
+                    throw new AlreadyIssued($existing[0]);
+                }
             }
             $next = (int) $last + 1;
             /** @var StoredRequest $request */

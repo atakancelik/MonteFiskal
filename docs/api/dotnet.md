@@ -1,6 +1,6 @@
 # .NET API reference
 
-> MonteFiskal 0.2.1, .NET 10. Namespaces start with `MonteFiskal`. Every public member has XML documentation in the
+> MonteFiskal 0.2.2, .NET 10. Namespaces start with `MonteFiskal`. Every public member has XML documentation in the
 > packages; this page is the map. Rule IDs point to the [rule book](../analysis/business-rules.md).
 
 ## Projects

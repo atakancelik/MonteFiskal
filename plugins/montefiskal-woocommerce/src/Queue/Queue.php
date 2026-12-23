@@ -12,6 +12,7 @@ use MonteFiskal\Model\InvoiceState;
 use MonteFiskal\Numbering\FiscalTime;
 use MonteFiskal\Outbox\StoredRequest;
 use MonteFiskal\ResendOptions;
+use MonteFiskal\ResendSummary;
 use MonteFiskal\Transport\FiscalOperation;
 use MonteFiskal\WooCommerce\Admin\Notices;
 use MonteFiskal\WooCommerce\ClientFactory;
@@ -33,10 +34,13 @@ final class Queue
     public const DEPOSIT = 'montefiskal/daily_cash_deposit';
     public const DEADLINE = 'montefiskal/deadline_watch';
 
+    /** Seconds a resend pass keeps the send lock before it lets a new invoice go first (BR-O8). */
+    private const RESEND_SLICE = 15;
+
     public static function register(): void
     {
         add_action(self::SEND, [self::class, 'runSend']);
-        add_action(self::RESEND, [self::class, 'runResend']);
+        add_action(self::RESEND, [self::class, 'runResend'], 10, 0);
         add_action(self::DEPOSIT, [self::class, 'runDailyDeposit']);
         add_action(self::DEADLINE, [self::class, 'runDeadlineWatch']);
         add_action('action_scheduler_init', [self::class, 'scheduleRecurring']);
@@ -47,14 +51,46 @@ final class Queue
         if (!function_exists('as_schedule_single_action')) {
             return;
         }
-        if (as_has_scheduled_action(self::SEND, ['id' => $id], self::GROUP)) {
+        // Only a waiting action counts. as_has_scheduled_action() and the "unique" flag also count the running one, so a
+        // send that failed could never schedule its own next attempt (BR-O7).
+        $waiting = as_get_scheduled_actions([
+            'hook' => self::SEND,
+            'args' => ['id' => $id],
+            'group' => self::GROUP,
+            'status' => \ActionScheduler_Store::STATUS_PENDING,
+            'per_page' => 1,
+        ], 'ids');
+        if ($waiting !== []) {
             return;
         }
         if ($delaySeconds <= 0) {
-            as_enqueue_async_action(self::SEND, ['id' => $id], self::GROUP, true);
+            as_enqueue_async_action(self::SEND, ['id' => $id], self::GROUP);
         } else {
-            as_schedule_single_action(time() + $delaySeconds, self::SEND, ['id' => $id], self::GROUP, true);
+            as_schedule_single_action(time() + $delaySeconds, self::SEND, ['id' => $id], self::GROUP);
         }
+    }
+
+    /**
+     * Runs $work while no other process of this site sends. Otherwise a request could go out twice, and two cash
+     * invoices could each register the day's INITIAL deposit (BR-D5). Returns false when the wait was too long.
+     */
+    private static function exclusively(int $waitSeconds, callable $work): bool
+    {
+        global $wpdb;
+        $name = 'montefiskal_send_' . md5(DB_NAME . '|' . $wpdb->prefix);
+        $got = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, $waitSeconds));
+        if ($got !== null && (int) $got === 0) {
+            return false;
+        }
+        // null: the database has no named locks. Sending matters more, and the stored version still guards the record.
+        try {
+            $work();
+        } finally {
+            if ($got !== null) {
+                $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
+            }
+        }
+        return true;
     }
 
     public static function scheduleRecurring(): void
@@ -90,36 +126,64 @@ final class Queue
     /** One attempt; the next one is scheduled from the back-off the core computed (BR-O7, BR-T6). */
     public static function runSend(string $id): void
     {
-        $client = ClientFactory::client();
-        $result = $client->send($id);
-        $stored = ClientFactory::store()->get($id);
-        if ($stored === null) {
-            return;
-        }
-        Invoicing::syncOrder($stored);
-        if ($result->state === InvoiceState::Fiscalized || $result->state === InvoiceState::Rejected) {
-            if ($result->state === InvoiceState::Rejected) {
-                Notices::add('rejected_' . $id, sprintf(
-                    /* translators: 1: invoice number, 2: error code */
-                    __('MonteFiskal: %1$s was rejected (code %2$s) and needs attention.', 'montefiskal-woocommerce'),
-                    (string) ($stored->invoiceNumber ?? $id),
-                    (string) ($result->error?->code ?? '')
-                ));
+        $store = ClientFactory::store();
+        $sent = self::exclusively(self::RESEND_SLICE + 5, static function () use ($store, $id): void {
+            $before = $store->get($id);
+            if ($before === null || !$before->isOpen()) {
+                return; // A resend pass was faster; it also updated the order.
             }
+            ClientFactory::client()->send($id);
+            self::report($before);
+        });
+        $stored = $store->get($id);
+        if ($stored === null || !$stored->isOpen()) {
             return;
         }
-        // Waiting for the original (BR-C3) or the day's INITIAL deposit (BR-D5), or a retryable failure.
-        $delay = $stored->nextAttemptAt !== null ? max(30, $stored->nextAttemptAt->getTimestamp() - time()) : 60;
+        if (!$sent) {
+            $delay = 60; // Another process is sending.
+        } elseif ($stored->nextAttemptAt !== null) {
+            $delay = max(30, $stored->nextAttemptAt->getTimestamp() - time());
+        } else {
+            // Waiting for the original (BR-C3) or the day's INITIAL deposit (BR-D5): soon at first, later once an hour.
+            $delay = max(60, min(HOUR_IN_SECONDS, time() - $stored->issuedAt->getTimestamp()));
+        }
         self::send($id, $delay);
     }
 
-    public static function runResend(): void
+    /** One pass over the open requests, in slices so that a new invoice does not wait for the whole backlog (BR-O8). */
+    public static function runResend(int $maxItems = 50, int $budgetSeconds = 120): ResendSummary
     {
-        $summary = ClientFactory::client()->resendPending(new ResendOptions(maxItems: 50, budgetSeconds: 120));
-        if ($summary->attempted > 0) {
-            foreach (ClientFactory::store()->pending(200) as $s) {
-                Invoicing::syncOrder($s);
-            }
+        $store = ClientFactory::store();
+        $total = new ResendSummary(0, 0, 0, 0);
+        $started = time();
+        do {
+            $sliceStarted = time();
+            $ran = self::exclusively(self::RESEND_SLICE + 5, static function () use ($store, $maxItems, &$total): void {
+                $open = $store->pending($maxItems);
+                $s = ClientFactory::client()->resendPending(new ResendOptions(maxItems: $maxItems, budgetSeconds: self::RESEND_SLICE));
+                array_map(self::report(...), $open);
+                $total = new ResendSummary($total->attempted + $s->attempted, $total->fiscalized + $s->fiscalized, $s->stillPending, $total->rejected + $s->rejected);
+            });
+            // A slice that ended before its time went through everything that is due.
+        } while ($ran && time() - $sliceStarted >= self::RESEND_SLICE && time() - $started < $budgetSeconds);
+        return $total;
+    }
+
+    /** Brings the order and the notices in step with a request, if it changed since $before was read. */
+    private static function report(StoredRequest $before): void
+    {
+        $stored = ClientFactory::store()->get($before->id);
+        if ($stored === null || $stored->version === $before->version) {
+            return;
+        }
+        Invoicing::syncOrder($stored);
+        if ($stored->state === InvoiceState::Rejected) {
+            Notices::add('rejected_' . $stored->id, sprintf(
+                /* translators: 1: invoice number, 2: error code */
+                __('MonteFiskal: %1$s was rejected (code %2$s) and needs attention.', 'montefiskal-woocommerce'),
+                (string) ($stored->invoiceNumber ?? $stored->id),
+                (string) ($stored->lastError?->code ?? '')
+            ));
         }
     }
 
@@ -132,12 +196,16 @@ final class Queue
         if (!Settings::isConfigured() || !(bool) Settings::get('auto_initial_deposit')) {
             return;
         }
-        $profile = Settings::profile();
-        $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
-        if (self::initialRegisteredToday($now)) {
-            return;
+        $ran = self::exclusively(2 * self::RESEND_SLICE, static function (): void {
+            $profile = Settings::profile();
+            $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+            if (!self::initialRegisteredToday($now)) {
+                ClientFactory::client()->registerCashDeposit(new CashDeposit($profile->issuerTin, $profile->tcr, CashDepositOperation::Initial, '0', $now));
+            }
+        });
+        if (!$ran && function_exists('as_schedule_single_action')) {
+            as_schedule_single_action(time() + 60, self::DEPOSIT, [], self::GROUP);
         }
-        ClientFactory::client()->registerCashDeposit(new CashDeposit($profile->issuerTin, $profile->tcr, CashDepositOperation::Initial, '0', $now));
     }
 
     public static function initialRegisteredToday(DateTimeImmutable $now): bool

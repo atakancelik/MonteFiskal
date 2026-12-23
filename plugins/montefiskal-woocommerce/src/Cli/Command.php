@@ -87,7 +87,7 @@ final class Command
      */
     public function resend(): void
     {
-        $r = ClientFactory::client()->resendPending();
+        $r = Queue::runResend(10000, 3600);
         WP_CLI::success(sprintf('attempted %d, fiscalized %d, still pending %d, rejected %d', $r->attempted, $r->fiscalized, $r->stillPending, $r->rejected));
     }
 
